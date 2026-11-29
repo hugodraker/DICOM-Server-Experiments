@@ -1,10 +1,13 @@
+PRAGMA foreign_keys = OFF;
 BEGIN TRANSACTION;
+
 DROP TABLE IF EXISTS "app_settings";
 CREATE TABLE "app_settings" (
 	"setting_key"	TEXT,
 	"setting_value"	TEXT NOT NULL,
 	PRIMARY KEY("setting_key")
 );
+
 DROP TABLE IF EXISTS "appointment_slots";
 CREATE TABLE "appointment_slots" (
 	"slot_id"	INTEGER,
@@ -20,16 +23,20 @@ CREATE TABLE "appointment_slots" (
 	FOREIGN KEY("modality_id") REFERENCES "modalities_and_rooms"("modality_id"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id")
 );
+
 DROP TABLE IF EXISTS "billing_bundling_rules";
-CREATE TABLE "billing_bundling_rules" (
+DROP TABLE IF EXISTS "coding_bundling_rules";
+CREATE TABLE "coding_bundling_rules" (
 	"rule_id"	INTEGER,
-	"code_a"	TEXT NOT NULL,
-	"code_b"	TEXT NOT NULL,
-	"rule_action"	TEXT NOT NULL CHECK("rule_action" IN ('COMBINE_INTO_TARGET', 'DENY_CODE_B_INCLUSIVE', 'REQUIRE_MODIFIER_59')),
+	"primary_code"	TEXT NOT NULL,
+	"secondary_code"	TEXT NOT NULL,
+	"rule_type"	TEXT NOT NULL CHECK("rule_type" IN ('NCCI_COLUMN1_COLUMN2_BUNDLED', 'MUTUALLY_EXCLUSIVE_NEVER_BILL_TOGETHER', 'CONTRAST_SEPARATE_BILLING_PROHIBITED', 'MPPR_MULTIPLE_PROCEDURE_DISCOUNT', 'COMBINE_INTO_TARGET', 'DENY_CODE_B_INCLUSIVE', 'REQUIRE_MODIFIER_59')),
 	"target_combined_code"	TEXT,
-	"rule_notes"	TEXT,
+	"clinical_rationale"	TEXT,
+	"is_active"	INTEGER NOT NULL DEFAULT 1,
 	PRIMARY KEY("rule_id" AUTOINCREMENT)
 );
+
 DROP TABLE IF EXISTS "billing_claim_headers";
 CREATE TABLE "billing_claim_headers" (
 	"claim_id"	INTEGER,
@@ -41,17 +48,20 @@ CREATE TABLE "billing_claim_headers" (
 	"secondary_payer_id"	INTEGER,
 	"active_payer_tier"	INTEGER DEFAULT 1 CHECK("active_payer_tier" IN (1, 2, 3, 0)),
 	"rendering_radiologist_id"	INTEGER,
-	"referring_md_id"	INTEGER NOT NULL,
+	"referring_md_id"	INTEGER,
 	"prior_auth_number"	TEXT,
+	"place_of_service_code"	TEXT DEFAULT '11',
 	"total_gross_charges"	NUMERIC(10, 2) DEFAULT 0.00,
-	"total_contractual_expected"	NUMERIC(10, 2) DEFAULT 0.00,
+	"total_expected_allowed"	NUMERIC(10, 2) DEFAULT 0.00,
 	"total_payer_paid"	NUMERIC(10, 2) DEFAULT 0.00,
-	"total_contractual_adjustments"	NUMERIC(10, 2) DEFAULT 0.00,
+	"total_contractual_adj"	NUMERIC(10, 2) DEFAULT 0.00,
 	"total_patient_paid"	NUMERIC(10, 2) DEFAULT 0.00,
-	"patient_responsibility_balance"	NUMERIC(10, 2) DEFAULT 0.00,
+	"patient_responsibility_due"	NUMERIC(10, 2) DEFAULT 0.00,
 	"remaining_total_balance"	NUMERIC(10, 2) DEFAULT 0.00,
-	"claim_status"	TEXT NOT NULL DEFAULT 'DRAFT_SCRUBBING' CHECK("claim_status" IN ('DRAFT_SCRUBBING', 'HOLD_CODING_ERROR', 'READY_FOR_EDI_BATCH', 'SUBMITTED_PRIMARY', 'PARTIAL_PAID_CROSSOVER', 'DENIED_UNDER_APPEAL', 'PATIENT_STATEMENT_SENT', 'COLLECTIONS_AGENCY', 'PAID_CLOSED_ZERO_BAL')),
+	"claim_status"	TEXT NOT NULL DEFAULT 'DRAFT_UNSCRUBBED' CHECK("claim_status" IN ('DRAFT_UNSCRUBBED', 'DRAFT_SCRUBBING', 'SCRUB_HOLD_ERROR', 'HOLD_CODING_ERROR', 'READY_FOR_EDI_BATCH', 'SUBMITTED_PRIMARY', 'REJECTED_CLEARINGHOUSE', 'DENIED_REQUIRES_APPEAL', 'DENIED_UNDER_APPEAL', 'PARTIALLY_PAID', 'PARTIAL_PAID_CROSSOVER', 'SECONDARY_BILLING_DUE', 'PATIENT_STATEMENT_DUE', 'PATIENT_STATEMENT_SENT', 'COLLECTIONS_AGENCY', 'PAID_CLOSED_ZERO_BAL', 'WRITTEN_OFF_CLOSED')),
+	"scrub_errors_json"	TEXT,
 	"service_date"	TEXT NOT NULL,
+	"created_at"	TEXT NOT NULL DEFAULT (datetime('now')),
 	"submitted_at"	TEXT,
 	"closed_at"	TEXT,
 	"accounting_period_ym"	TEXT NOT NULL DEFAULT (strftime('%Y-%m', 'now')),
@@ -65,12 +75,15 @@ CREATE TABLE "billing_claim_headers" (
 	FOREIGN KEY("rendering_radiologist_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("secondary_payer_id") REFERENCES "billing_payers"("payer_id")
 );
+
 DROP TABLE IF EXISTS "billing_claim_lines";
 CREATE TABLE "billing_claim_lines" (
-	"line_id"	INTEGER,
+	"claim_line_id"	INTEGER,
 	"claim_id"	INTEGER NOT NULL,
 	"line_number"	INTEGER NOT NULL,
-	"charge_category"	TEXT NOT NULL CHECK("charge_category" IN ('PROCEDURE_TC', 'PROCEDURE_PC_26', 'PROCEDURE_GLOBAL', 'CONTRAST_HCPCS_JCODE', 'CONTRAST_WASTE_JW', 'AFTER_HOURS_SURCHARGE', 'IV_SEDATION_SUPPLY')),
+	"exam_code"	TEXT,
+	"charge_category"	TEXT NOT NULL DEFAULT 'PROCEDURE_GLOBAL' CHECK("charge_category" IN ('PROCEDURE_TC', 'PROCEDURE_PC_26', 'PROCEDURE_GLOBAL', 'CONTRAST_HCPCS_JCODE', 'CONTRAST_WASTE_JW', 'AFTER_HOURS_SURCHARGE', 'IV_SEDATION_SUPPLY')),
+	"component_type"	TEXT NOT NULL DEFAULT 'GLOBAL' CHECK("component_type" IN ('GLOBAL', 'PROFESSIONAL_26', 'TECHNICAL_TC')),
 	"billing_code"	TEXT NOT NULL,
 	"modifier_1"	TEXT,
 	"modifier_2"	TEXT,
@@ -81,9 +94,11 @@ CREATE TABLE "billing_claim_lines" (
 	"line_expected_allowed"	NUMERIC(10, 2) NOT NULL,
 	"work_rvu_earned"	NUMERIC(6, 2) DEFAULT 0.00,
 	UNIQUE("claim_id","line_number"),
-	PRIMARY KEY("line_id" AUTOINCREMENT),
-	FOREIGN KEY("claim_id") REFERENCES "billing_claim_headers"("claim_id") ON DELETE CASCADE
+	PRIMARY KEY("claim_line_id" AUTOINCREMENT),
+	FOREIGN KEY("claim_id") REFERENCES "billing_claim_headers"("claim_id") ON DELETE CASCADE,
+	FOREIGN KEY("exam_code") REFERENCES "exam_catalog"("exam_code")
 );
+
 DROP TABLE IF EXISTS "billing_payers";
 CREATE TABLE "billing_payers" (
 	"payer_id"	INTEGER,
@@ -95,24 +110,26 @@ CREATE TABLE "billing_payers" (
 	"is_active"	INTEGER DEFAULT 1,
 	PRIMARY KEY("payer_id" AUTOINCREMENT)
 );
+
 DROP TABLE IF EXISTS "billing_remittance_transactions";
 CREATE TABLE "billing_remittance_transactions" (
-	"tx_id"	INTEGER,
+	"remit_tx_id"	INTEGER,
 	"claim_id"	INTEGER NOT NULL,
-	"line_id"	INTEGER,
-	"tx_source"	TEXT NOT NULL CHECK("tx_source" IN ('PRIMARY_PAYER_ERA_835', 'SECONDARY_PAYER_EOB', 'PATIENT_POS_RECEIPT', 'ADMIN_WRITE_OFF')),
-	"tx_type"	TEXT NOT NULL CHECK("tx_type" IN ('PAYMENT', 'CONTRACTUAL_ADJUSTMENT_CO45', 'MPPR_REDUCTION_ADJUSTMENT', 'DEDUCTIBLE_TRANSFER_PR1', 'COINSURANCE_TRANSFER_PR2', 'COPAY_TRANSFER_PR3', 'DENIAL_REVERSAL', 'REFUND_TO_PATIENT_OR_PAYER')),
+	"claim_line_id"	INTEGER,
+	"tx_source"	TEXT NOT NULL CHECK("tx_source" IN ('PRIMARY_PAYER_ERA_835', 'SECONDARY_PAYER_EOB', 'OHIP_REMITTANCE_ADVICE', 'PATIENT_PORTAL_CARD', 'FRONT_DESK_POS', 'PATIENT_POS_RECEIPT', 'INTERNAL_BILLING_ADJUSTMENT', 'ADMIN_WRITE_OFF')),
+	"tx_type"	TEXT NOT NULL CHECK("tx_type" IN ('PAYMENT', 'PATIENT_POS_PAYMENT', 'CONTRACTUAL_ADJUSTMENT_CO45', 'MPPR_REDUCTION_ADJUSTMENT', 'DEDUCTIBLE_TRANSFER_PR1', 'COINSURANCE_TRANSFER_PR2', 'COPAY_TRANSFER_PR3', 'WRITE_OFF_BAD_DEBT', 'CHARITY_GRANT_ALLOWANCE', 'DENIAL_NON_COVERED', 'DENIAL_REVERSAL', 'REFUND_TO_PATIENT_OR_PAYER')),
 	"amount"	NUMERIC(10, 2) NOT NULL,
 	"carc_reason_code"	TEXT,
 	"rarc_remark_code"	TEXT,
 	"check_or_eft_trace_number"	TEXT,
 	"posted_by_user_id"	INTEGER,
 	"posted_at"	TEXT DEFAULT (datetime('now')),
-	PRIMARY KEY("tx_id" AUTOINCREMENT),
+	PRIMARY KEY("remit_tx_id" AUTOINCREMENT),
 	FOREIGN KEY("claim_id") REFERENCES "billing_claim_headers"("claim_id"),
-	FOREIGN KEY("line_id") REFERENCES "billing_claim_lines"("line_id"),
+	FOREIGN KEY("claim_line_id") REFERENCES "billing_claim_lines"("claim_line_id"),
 	FOREIGN KEY("posted_by_user_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "clinical_followup_recalls";
 CREATE TABLE "clinical_followup_recalls" (
 	"recall_id"	INTEGER,
@@ -131,6 +148,7 @@ CREATE TABLE "clinical_followup_recalls" (
 	FOREIGN KEY("recommended_exam_code") REFERENCES "exam_catalog"("exam_code"),
 	FOREIGN KEY("source_report_id") REFERENCES "radiology_reports"("report_id")
 );
+
 DROP TABLE IF EXISTS "contrast_and_medication_logs";
 CREATE TABLE "contrast_and_medication_logs" (
 	"admin_id"	INTEGER,
@@ -152,6 +170,7 @@ CREATE TABLE "contrast_and_medication_logs" (
 	FOREIGN KEY("administered_by_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id")
 );
+
 DROP TABLE IF EXISTS "correspondence_dispatch_queue";
 CREATE TABLE "correspondence_dispatch_queue" (
 	"dispatch_id"	INTEGER,
@@ -179,6 +198,7 @@ CREATE TABLE "correspondence_dispatch_queue" (
 	FOREIGN KEY("recipient_user_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("report_id") REFERENCES "radiology_reports"("report_id")
 );
+
 DROP TABLE IF EXISTS "critical_findings_escalations";
 CREATE TABLE "critical_findings_escalations" (
 	"escalation_id"	INTEGER,
@@ -203,6 +223,7 @@ CREATE TABLE "critical_findings_escalations" (
 	FOREIGN KEY("report_id") REFERENCES "radiology_reports"("report_id"),
 	FOREIGN KEY("target_provider_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "dicom_instances";
 CREATE TABLE "dicom_instances" (
 	"instance_id"	INTEGER,
@@ -221,6 +242,7 @@ CREATE TABLE "dicom_instances" (
 	FOREIGN KEY("series_id") REFERENCES "dicom_series"("series_id") ON DELETE CASCADE,
 	FOREIGN KEY("study_id") REFERENCES "dicom_studies"("study_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "dicom_series";
 CREATE TABLE "dicom_series" (
 	"series_id"	INTEGER,
@@ -235,6 +257,7 @@ CREATE TABLE "dicom_series" (
 	PRIMARY KEY("series_id" AUTOINCREMENT),
 	FOREIGN KEY("study_id") REFERENCES "dicom_studies"("study_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "dicom_studies";
 CREATE TABLE "dicom_studies" (
 	"study_id"	INTEGER,
@@ -259,6 +282,7 @@ CREATE TABLE "dicom_studies" (
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id"),
 	FOREIGN KEY("qa_verified_by_tech_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "dicom_unlinked_queue";
 CREATE TABLE "dicom_unlinked_queue" (
 	"queue_id"	INTEGER,
@@ -273,6 +297,7 @@ CREATE TABLE "dicom_unlinked_queue" (
 	"received_at"	TEXT DEFAULT (datetime('now')),
 	PRIMARY KEY("queue_id" AUTOINCREMENT)
 );
+
 DROP TABLE IF EXISTS "equipment_qa_logs";
 CREATE TABLE "equipment_qa_logs" (
 	"qa_id"	INTEGER,
@@ -286,6 +311,7 @@ CREATE TABLE "equipment_qa_logs" (
 	FOREIGN KEY("modality_id") REFERENCES "modalities_and_rooms"("modality_id"),
 	FOREIGN KEY("performed_by_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "exam_catalog";
 CREATE TABLE "exam_catalog" (
 	"exam_code"	TEXT,
@@ -297,9 +323,14 @@ CREATE TABLE "exam_catalog" (
 	"requires_contrast"	INTEGER DEFAULT 0,
 	"requires_renal_lab_check"	INTEGER DEFAULT 0,
 	"requires_signed_consent"	INTEGER DEFAULT 0,
+	"default_cpt_or_ohip_code"	TEXT,
+	"professional_component_code"	TEXT,
+	"technical_component_code"	TEXT,
+	"estimated_rvu_units"	NUMERIC(6, 2) DEFAULT 1.00,
 	"patient_prep_instructions"	TEXT,
 	PRIMARY KEY("exam_code")
 );
+
 DROP TABLE IF EXISTS "exam_safety_screenings";
 CREATE TABLE "exam_safety_screenings" (
 	"screening_id"	INTEGER,
@@ -329,6 +360,7 @@ CREATE TABLE "exam_safety_screenings" (
 	FOREIGN KEY("radiologist_override_by_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("screened_by_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "facilities";
 CREATE TABLE "facilities" (
 	"facility_id"	INTEGER,
@@ -340,43 +372,51 @@ CREATE TABLE "facilities" (
 	"is_active"	INTEGER DEFAULT 1,
 	PRIMARY KEY("facility_id" AUTOINCREMENT)
 );
+
 DROP TABLE IF EXISTS "fee_schedule_rates";
 CREATE TABLE "fee_schedule_rates" (
 	"rate_id"	INTEGER,
 	"payer_id"	INTEGER NOT NULL,
+	"exam_code"	TEXT NOT NULL,
 	"billing_code"	TEXT NOT NULL,
-	"component_modifier"	TEXT NOT NULL DEFAULT 'GLOBAL' CHECK("component_modifier" IN ('GLOBAL', 'TC', '26', 'NONE')),
-	"description"	TEXT NOT NULL,
-	"gross_charge_amount"	NUMERIC(10, 2) NOT NULL,
-	"contractual_allowed_amount"	NUMERIC(10, 2) NOT NULL,
+	"component_type"	TEXT NOT NULL DEFAULT 'GLOBAL' CHECK("component_type" IN ('GLOBAL', 'PROFESSIONAL_26', 'TECHNICAL_TC', 'TC', '26', 'NONE')),
+	"description"	TEXT,
+	"billed_charge_amount"	NUMERIC(10, 2) NOT NULL,
+	"contracted_allowed_amount"	NUMERIC(10, 2) NOT NULL,
 	"work_rvu"	NUMERIC(6, 2) DEFAULT 0.00,
 	"technical_rvu"	NUMERIC(6, 2) DEFAULT 0.00,
 	"mppr_family_group"	TEXT,
-	"effective_start_date"	TEXT NOT NULL,
+	"requires_prior_auth"	INTEGER NOT NULL DEFAULT 0,
+	"effective_start_date"	TEXT NOT NULL DEFAULT (date('now')),
 	"effective_end_date"	TEXT,
-	UNIQUE("payer_id","billing_code","component_modifier","effective_start_date"),
+	UNIQUE("payer_id","exam_code","component_type"),
 	PRIMARY KEY("rate_id" AUTOINCREMENT),
+	FOREIGN KEY("exam_code") REFERENCES "exam_catalog"("exam_code"),
 	FOREIGN KEY("payer_id") REFERENCES "billing_payers"("payer_id")
 );
+
 DROP TABLE IF EXISTS "front_desk_pos_collections";
 CREATE TABLE "front_desk_pos_collections" (
-	"receipt_id"	INTEGER,
+	"pos_collection_id"	INTEGER,
 	"receipt_number"	TEXT NOT NULL UNIQUE,
 	"patient_id"	INTEGER NOT NULL,
 	"order_id"	INTEGER,
 	"claim_id"	INTEGER,
-	"collection_purpose"	TEXT NOT NULL CHECK("collection_purpose" IN ('COPAY', 'DEDUCTIBLE_ESTIMATE', 'SELF_PAY_PACKAGE', 'CD_FILM_COPY_FEE', 'PRIOR_BALANCE')),
-	"payment_method"	TEXT NOT NULL CHECK("payment_method" IN ('CREDIT_CARD', 'DEBIT_INTERAC', 'CASH', 'CHEQUE', 'PATIENT_PORTAL_STRIPE')),
+	"collection_reason"	TEXT NOT NULL CHECK("collection_reason" IN ('COPAY_AT_CHECKIN', 'DEDUCTIBLE_ESTIMATE', 'SELF_PAY_DISCOUNT_PACKAGE', 'UNINSURED_NON_RESIDENT_FEE', 'CD_USB_IMAGE_COPY_FEE', 'PRIOR_BALANCE_PAYMENT', 'REFUND_OVERPAYMENT', 'COPAY', 'SELF_PAY_PACKAGE', 'CD_FILM_COPY_FEE', 'PRIOR_BALANCE')),
+	"payment_method"	TEXT NOT NULL CHECK("payment_method" IN ('CREDIT_CARD_TERMINAL', 'DEBIT_INTERAC', 'CASH', 'CHEQUE', 'ONLINE_PATIENT_PORTAL', 'CREDIT_CARD', 'PATIENT_PORTAL_STRIPE')),
 	"amount_collected"	NUMERIC(10, 2) NOT NULL,
 	"terminal_auth_code"	TEXT,
+	"is_voided"	INTEGER NOT NULL DEFAULT 0,
+	"void_reason"	TEXT,
 	"collected_by_user_id"	INTEGER NOT NULL,
 	"collected_at"	TEXT DEFAULT (datetime('now')),
-	PRIMARY KEY("receipt_id" AUTOINCREMENT),
+	PRIMARY KEY("pos_collection_id" AUTOINCREMENT),
 	FOREIGN KEY("claim_id") REFERENCES "billing_claim_headers"("claim_id"),
 	FOREIGN KEY("collected_by_user_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id"),
 	FOREIGN KEY("patient_id") REFERENCES "patients"("patient_id")
 );
+
 DROP TABLE IF EXISTS "fts_radiology_reports";
 CREATE VIRTUAL TABLE fts_radiology_reports USING fts5(
     accession_number,
@@ -385,24 +425,28 @@ CREATE VIRTUAL TABLE fts_radiology_reports USING fts5(
     content='radiology_reports',
     content_rowid='report_id'
 );
+
 DROP TABLE IF EXISTS "fts_radiology_reports_config";
 CREATE TABLE "fts_radiology_reports_config" (
 	"k"	,
 	"v"	,
 	PRIMARY KEY("k")
 ) WITHOUT ROWID;
+
 DROP TABLE IF EXISTS "fts_radiology_reports_data";
 CREATE TABLE "fts_radiology_reports_data" (
 	"id"	INTEGER,
 	"block"	BLOB,
 	PRIMARY KEY("id")
 );
+
 DROP TABLE IF EXISTS "fts_radiology_reports_docsize";
 CREATE TABLE "fts_radiology_reports_docsize" (
 	"id"	INTEGER,
 	"sz"	BLOB,
 	PRIMARY KEY("id")
 );
+
 DROP TABLE IF EXISTS "fts_radiology_reports_idx";
 CREATE TABLE "fts_radiology_reports_idx" (
 	"segid"	,
@@ -410,6 +454,7 @@ CREATE TABLE "fts_radiology_reports_idx" (
 	"pgno"	,
 	PRIMARY KEY("segid","term")
 ) WITHOUT ROWID;
+
 DROP TABLE IF EXISTS "hanging_protocols";
 CREATE TABLE "hanging_protocols" (
 	"hp_id"	INTEGER,
@@ -417,9 +462,11 @@ CREATE TABLE "hanging_protocols" (
 	"modality_type"	TEXT NOT NULL,
 	"body_part"	TEXT,
 	"layout_config_json"	TEXT NOT NULL,
+	"created_at"	TEXT DEFAULT (datetime('now')),
 	PRIMARY KEY("hp_id" AUTOINCREMENT),
 	FOREIGN KEY("user_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "hipaa_phi_access_logs";
 CREATE TABLE "hipaa_phi_access_logs" (
 	"audit_id"	INTEGER,
@@ -435,6 +482,7 @@ CREATE TABLE "hipaa_phi_access_logs" (
 	FOREIGN KEY("patient_id") REFERENCES "patients"("patient_id"),
 	FOREIGN KEY("user_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "hl7_inbound_staging";
 CREATE TABLE "hl7_inbound_staging" (
 	"hl7_id"	INTEGER,
@@ -449,6 +497,7 @@ CREATE TABLE "hl7_inbound_staging" (
 	"processed_at"	TEXT,
 	PRIMARY KEY("hl7_id" AUTOINCREMENT)
 );
+
 DROP TABLE IF EXISTS "icd10_diagnoses";
 CREATE TABLE "icd10_diagnoses" (
 	"icd10_code"	TEXT,
@@ -456,6 +505,7 @@ CREATE TABLE "icd10_diagnoses" (
 	"full_description"	TEXT NOT NULL,
 	PRIMARY KEY("icd10_code")
 );
+
 DROP TABLE IF EXISTS "imaging_orders";
 CREATE TABLE "imaging_orders" (
 	"order_id"	INTEGER,
@@ -511,6 +561,7 @@ CREATE TABLE "imaging_orders" (
 	FOREIGN KEY("performing_tech_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("referring_md_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "modalities_and_rooms";
 CREATE TABLE "modalities_and_rooms" (
 	"modality_id"	INTEGER,
@@ -527,28 +578,33 @@ CREATE TABLE "modalities_and_rooms" (
 	PRIMARY KEY("modality_id" AUTOINCREMENT),
 	FOREIGN KEY("facility_id") REFERENCES "facilities"("facility_id")
 );
+
 DROP TABLE IF EXISTS "order_billing_accident_grant_info";
 CREATE TABLE "order_billing_accident_grant_info" (
 	"order_id"	INTEGER,
-	"billing_category"	TEXT NOT NULL CHECK("billing_category" IN ('STANDARD_MEDICAL', 'WORKERS_COMP_WSIB', 'AUTO_ACCIDENT_MVA', 'RESEARCH_STUDY_GRANT', 'LEGAL_IME')),
+	"claim_classification"	TEXT NOT NULL DEFAULT 'STANDARD_MEDICAL' CHECK("claim_classification" IN ('STANDARD_MEDICAL', 'WORKERS_COMP_WSIB', 'MOTOR_VEHICLE_ACCIDENT_MVA', 'CLINICAL_TRIAL_RESEARCH', 'CHARITY_CARE_GRANT', 'THIRD_PARTY_IME_LEGAL', 'AUTO_ACCIDENT_MVA', 'RESEARCH_STUDY_GRANT', 'LEGAL_IME')),
 	"date_of_injury_or_accident"	TEXT,
 	"wsib_or_mva_claim_number"	TEXT,
-	"employer_or_insurer_name"	TEXT,
-	"adjuster_name_and_phone"	TEXT,
-	"research_grant_account_code"	TEXT,
+	"employer_or_adjuster_name"	TEXT,
+	"adjuster_phone_or_email"	TEXT,
+	"grant_cost_center_code"	TEXT,
 	"research_principal_investigator"	TEXT,
 	PRIMARY KEY("order_id"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "order_diagnoses";
 CREATE TABLE "order_diagnoses" (
 	"order_id"	INTEGER NOT NULL,
 	"icd10_code"	TEXT NOT NULL,
 	"is_primary"	INTEGER DEFAULT 1,
+	"is_primary_diagnosis"	INTEGER DEFAULT 1,
+	"diagnosis_seq"	INTEGER DEFAULT 1,
 	PRIMARY KEY("order_id","icd10_code"),
 	FOREIGN KEY("icd10_code") REFERENCES "icd10_diagnoses"("icd10_code"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "order_dicom_study_map";
 CREATE TABLE "order_dicom_study_map" (
 	"order_id"	INTEGER NOT NULL,
@@ -557,6 +613,7 @@ CREATE TABLE "order_dicom_study_map" (
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id") ON DELETE CASCADE,
 	FOREIGN KEY("study_id") REFERENCES "dicom_studies"("study_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "password_reset_tokens";
 CREATE TABLE "password_reset_tokens" (
 	"token_id"	INTEGER,
@@ -568,6 +625,7 @@ CREATE TABLE "password_reset_tokens" (
 	PRIMARY KEY("token_id" AUTOINCREMENT),
 	FOREIGN KEY("user_id") REFERENCES "staff_users"("user_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "pathology_specimen_chain";
 CREATE TABLE "pathology_specimen_chain" (
 	"specimen_id"	INTEGER,
@@ -584,6 +642,7 @@ CREATE TABLE "pathology_specimen_chain" (
 	FOREIGN KEY("collected_by_md_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id")
 );
+
 DROP TABLE IF EXISTS "patient_allergies";
 CREATE TABLE "patient_allergies" (
 	"allergy_id"	INTEGER,
@@ -598,6 +657,7 @@ CREATE TABLE "patient_allergies" (
 	FOREIGN KEY("patient_id") REFERENCES "patients"("patient_id"),
 	FOREIGN KEY("recorded_by_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "patient_consents";
 CREATE TABLE "patient_consents" (
 	"consent_id"	INTEGER,
@@ -612,6 +672,7 @@ CREATE TABLE "patient_consents" (
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id"),
 	FOREIGN KEY("risks_explained_by_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "patient_insurances";
 CREATE TABLE "patient_insurances" (
 	"insurance_id"	INTEGER,
@@ -627,6 +688,7 @@ CREATE TABLE "patient_insurances" (
 	PRIMARY KEY("insurance_id" AUTOINCREMENT),
 	FOREIGN KEY("patient_id") REFERENCES "patients"("patient_id")
 );
+
 DROP TABLE IF EXISTS "patient_merge_history";
 CREATE TABLE "patient_merge_history" (
 	"merge_id"	INTEGER,
@@ -642,6 +704,7 @@ CREATE TABLE "patient_merge_history" (
 	FOREIGN KEY("retired_patient_id") REFERENCES "patients"("patient_id"),
 	FOREIGN KEY("surviving_patient_id") REFERENCES "patients"("patient_id")
 );
+
 DROP TABLE IF EXISTS "patients";
 CREATE TABLE "patients" (
 	"patient_id"	INTEGER,
@@ -678,6 +741,7 @@ CREATE TABLE "patients" (
 	"insurance_policy_number"	TEXT,
 	"insurance_group_number"	TEXT,
 	"default_payer_id"	INTEGER,
+	"primary_payer_id"	INTEGER,
 	"primary_care_md_id"	INTEGER,
 	"allergies"	TEXT,
 	"contrast_allergy_flag"	INTEGER DEFAULT 0,
@@ -704,9 +768,12 @@ CREATE TABLE "patients" (
 	"created_at"	TEXT DEFAULT (datetime('now')),
 	"updated_at"	TEXT DEFAULT (datetime('now')),
 	PRIMARY KEY("patient_id" AUTOINCREMENT),
+	FOREIGN KEY("default_payer_id") REFERENCES "billing_payers"("payer_id"),
+	FOREIGN KEY("primary_payer_id") REFERENCES "billing_payers"("payer_id"),
 	FOREIGN KEY("merged_into_patient_id") REFERENCES "patients"("patient_id"),
 	FOREIGN KEY("primary_care_md_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "probe_disinfection_logs";
 CREATE TABLE "probe_disinfection_logs" (
 	"hld_id"	INTEGER,
@@ -723,6 +790,7 @@ CREATE TABLE "probe_disinfection_logs" (
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id"),
 	FOREIGN KEY("performed_by_tech_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "procedure_vital_signs";
 CREATE TABLE "procedure_vital_signs" (
 	"vital_id"	INTEGER,
@@ -739,6 +807,7 @@ CREATE TABLE "procedure_vital_signs" (
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id"),
 	FOREIGN KEY("recorded_by_nurse_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "radiologist_voice_macros";
 CREATE TABLE "radiologist_voice_macros" (
 	"macro_id"	INTEGER,
@@ -750,6 +819,7 @@ CREATE TABLE "radiologist_voice_macros" (
 	UNIQUE("user_id","trigger_phrase"),
 	FOREIGN KEY("user_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "radiology_reports";
 CREATE TABLE "radiology_reports" (
 	"report_id"	INTEGER,
@@ -780,6 +850,7 @@ CREATE TABLE "radiology_reports" (
 	FOREIGN KEY("peer_reviewed_by_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("signing_radiologist_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "radiopharmaceutical_hotlab_logs";
 CREATE TABLE "radiopharmaceutical_hotlab_logs" (
 	"hotlab_id"	INTEGER,
@@ -798,6 +869,7 @@ CREATE TABLE "radiopharmaceutical_hotlab_logs" (
 	FOREIGN KEY("administered_by_tech_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id")
 );
+
 DROP TABLE IF EXISTS "radreport_cde_definitions";
 CREATE TABLE "radreport_cde_definitions" (
 	"cde_id"	TEXT,
@@ -809,6 +881,7 @@ CREATE TABLE "radreport_cde_definitions" (
 	PRIMARY KEY("cde_id"),
 	FOREIGN KEY("template_id") REFERENCES "report_templates"("template_id")
 );
+
 DROP TABLE IF EXISTS "rejected_image_logs";
 CREATE TABLE "rejected_image_logs" (
 	"reject_id"	INTEGER,
@@ -823,6 +896,7 @@ CREATE TABLE "rejected_image_logs" (
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id"),
 	FOREIGN KEY("tech_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "report_discrete_findings";
 CREATE TABLE "report_discrete_findings" (
 	"report_id"	INTEGER NOT NULL,
@@ -833,6 +907,7 @@ CREATE TABLE "report_discrete_findings" (
 	FOREIGN KEY("cde_id") REFERENCES "radreport_cde_definitions"("cde_id"),
 	FOREIGN KEY("report_id") REFERENCES "radiology_reports"("report_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "report_templates";
 CREATE TABLE "report_templates" (
 	"template_id"	INTEGER,
@@ -844,6 +919,7 @@ CREATE TABLE "report_templates" (
 	PRIMARY KEY("template_id" AUTOINCREMENT),
 	FOREIGN KEY("exam_code") REFERENCES "exam_catalog"("exam_code")
 );
+
 DROP TABLE IF EXISTS "report_typst_documents";
 CREATE TABLE "report_typst_documents" (
 	"typst_doc_id"	INTEGER,
@@ -857,6 +933,7 @@ CREATE TABLE "report_typst_documents" (
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id") ON DELETE CASCADE,
 	FOREIGN KEY("report_id") REFERENCES "radiology_reports"("report_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "roles";
 CREATE TABLE "roles" (
 	"role_id"	INTEGER,
@@ -869,6 +946,7 @@ CREATE TABLE "roles" (
 	"can_override_safety"	INTEGER DEFAULT 0,
 	PRIMARY KEY("role_id" AUTOINCREMENT)
 );
+
 DROP TABLE IF EXISTS "rsna_reporting_templates";
 CREATE TABLE "rsna_reporting_templates" (
 	"template_row_id"	INTEGER,
@@ -892,6 +970,7 @@ CREATE TABLE "rsna_reporting_templates" (
 	"impression_template"	TEXT NOT NULL,
 	PRIMARY KEY("template_row_id" AUTOINCREMENT)
 );
+
 DROP TABLE IF EXISTS "scanner_protocols";
 CREATE TABLE "scanner_protocols" (
 	"protocol_id"	INTEGER,
@@ -905,6 +984,7 @@ CREATE TABLE "scanner_protocols" (
 	"reconstruction_instructions"	TEXT,
 	PRIMARY KEY("protocol_id" AUTOINCREMENT)
 );
+
 DROP TABLE IF EXISTS "staff_schedule_profiles";
 CREATE TABLE "staff_schedule_profiles" (
 	"user_id"	INTEGER,
@@ -922,6 +1002,7 @@ CREATE TABLE "staff_schedule_profiles" (
 	FOREIGN KEY("default_modality_id") REFERENCES "modalities_and_rooms"("modality_id"),
 	FOREIGN KEY("user_id") REFERENCES "staff_users"("user_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "staff_shift_schedules";
 CREATE TABLE "staff_shift_schedules" (
 	"shift_id"	INTEGER,
@@ -938,6 +1019,7 @@ CREATE TABLE "staff_shift_schedules" (
 	FOREIGN KEY("facility_id") REFERENCES "facilities"("facility_id"),
 	FOREIGN KEY("user_id") REFERENCES "staff_users"("user_id")
 );
+
 DROP TABLE IF EXISTS "staff_users";
 CREATE TABLE "staff_users" (
 	"user_id"	INTEGER,
@@ -962,6 +1044,7 @@ CREATE TABLE "staff_users" (
 	FOREIGN KEY("primary_facility_id") REFERENCES "facilities"("facility_id"),
 	FOREIGN KEY("role_id") REFERENCES "roles"("role_id")
 );
+
 DROP TABLE IF EXISTS "tumor_board_and_teaching_cases";
 CREATE TABLE "tumor_board_and_teaching_cases" (
 	"collection_id"	INTEGER,
@@ -976,6 +1059,7 @@ CREATE TABLE "tumor_board_and_teaching_cases" (
 	FOREIGN KEY("added_by_user_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id")
 );
+
 DROP TABLE IF EXISTS "typst_report_templates";
 CREATE TABLE "typst_report_templates" (
 	"typst_template_id"	INTEGER,
@@ -984,9 +1068,11 @@ CREATE TABLE "typst_report_templates" (
 	"modality_type"	TEXT NOT NULL DEFAULT 'ALL',
 	"is_default"	INTEGER NOT NULL DEFAULT 0,
 	"typst_markup"	TEXT NOT NULL,
+	"created_at"	TEXT NOT NULL DEFAULT (datetime('now')),
 	"updated_at"	TEXT NOT NULL DEFAULT (datetime('now')),
 	PRIMARY KEY("typst_template_id" AUTOINCREMENT)
 );
+
 DROP TABLE IF EXISTS "user_auth_credentials";
 CREATE TABLE "user_auth_credentials" (
 	"user_id"	INTEGER,
@@ -998,6 +1084,7 @@ CREATE TABLE "user_auth_credentials" (
 	PRIMARY KEY("user_id"),
 	FOREIGN KEY("user_id") REFERENCES "staff_users"("user_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "user_sessions";
 CREATE TABLE "user_sessions" (
 	"session_token"	TEXT,
@@ -1007,6 +1094,7 @@ CREATE TABLE "user_sessions" (
 	PRIMARY KEY("session_token"),
 	FOREIGN KEY("user_id") REFERENCES "staff_users"("user_id") ON DELETE CASCADE
 );
+
 DROP TABLE IF EXISTS "workflow_state_history";
 CREATE TABLE "workflow_state_history" (
 	"history_id"	INTEGER,
@@ -1020,6 +1108,7 @@ CREATE TABLE "workflow_state_history" (
 	FOREIGN KEY("changed_by_user_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id")
 );
+
 DROP TABLE IF EXISTS "worklist_locks";
 CREATE TABLE "worklist_locks" (
 	"order_id"	INTEGER,
@@ -1031,48 +1120,50 @@ CREATE TABLE "worklist_locks" (
 	FOREIGN KEY("locked_by_user_id") REFERENCES "staff_users"("user_id"),
 	FOREIGN KEY("order_id") REFERENCES "imaging_orders"("order_id") ON DELETE CASCADE
 );
+
 INSERT INTO "fts_radiology_reports_config" ("k","v") VALUES ('version',4);
 INSERT INTO "fts_radiology_reports_data" ("id","block") VALUES (1,X''),
  (10,X'00000000000000');
 INSERT INTO "roles" ("role_id","role_code","role_description","can_order_exams","can_perform_exams","can_draft_reports","can_sign_final_reports","can_override_safety") VALUES (1,'SYSTEM_ADMIN','System Administrator',1,1,1,1,1);
 INSERT INTO "staff_users" ("user_id","username","password_hash","role_id","primary_facility_id","npi_or_license","first_name","last_name","credentials","specialty","work_phone","mobile_or_pager","email","preferred_comm_channel","fax_number","digital_signature_pin_hash","is_active","created_at") VALUES (1,'admin','07f837aea9f3d6eed56b1186089e223bcfb225094f701594423217858cbcc737',1,1,NULL,'System','Admin',NULL,NULL,NULL,NULL,'admin@localhost','PORTAL',NULL,NULL,1,'2026-11-21 05:31:35');
-INSERT INTO "typst_report_templates" ("typst_template_id","template_code","template_name","modality_type","is_default","typst_markup","updated_at") VALUES (1,'STANDARD_RADIOLOGY_REPORT','Standard Radiology Report (US Letter)','ALL',1,'#set page(paper: "us-letter", margin: (x: 0.75in, y: 0.85in),
-  header: [#text(size: 9pt, fill: rgb(74, 85, 104))[{facility_name} - {patient_name} - Accession {accession}]],
-  footer: [#text(size: 8pt, fill: rgb(113, 128, 150))[CONFIDENTIAL MEDICAL RECORD - {facility_name} - Page #counter(page).display()]]
-)
-#set text(font: "Helvetica", size: 10pt)
-
-#text(size: 14pt, weight: "bold")[{facility_name}]
-#text(size: 9pt, fill: rgb(74, 85, 104))[{facility_address} | Tel: {facility_phone}]
-#line(length: 100%)
-
-*Patient:* {patient_name}   |   *Accession:* {accession}
-*MRN:* {mrn}   |   *DOB:* {dob} ({sex})
-*Exam:* {exam_name} ({modality})
-*Referring MD:* Dr. {referring_md}   |   *Status:* {report_status} (v{version}) - {signed_at}
-#line(length: 100%)
-
-== CLINICAL HISTORY
-{clinical_history}
-
-== COMPARISON
-{comparison}
-
-== TECHNIQUE
-{technique}
-
-== FINDINGS
-{findings}
-
-== IMPRESSION
-*{impression}*
-
-{standardized_assessment}
-#line(length: 100%)
-*Electronically Signed By:* Dr. {radiologist} (License/NPI: {radiologist_license}) on {signed_at}
-','2026-11-21 05:19:11');
+INSERT INTO "typst_report_templates" ("typst_template_id","template_code","template_name","modality_type","is_default","typst_markup","created_at","updated_at") VALUES (1,'STANDARD_RADIOLOGY_REPORT','Standard Radiology Report (US Letter)','ALL',1,'#set page(paper: "us-letter", margin: (x: 0.75in, y: 0.85in),
+  header: [#text(size: 9pt, fill: rgb(74, 85, 104))[{facility_name} - {patient_name} - Accession {accession}]],
+  footer: [#text(size: 8pt, fill: rgb(113, 128, 150))[CONFIDENTIAL MEDICAL RECORD - {facility_name} - Page #counter(page).display()]]
+)
+#set text(font: "Helvetica", size: 10pt)
+
+#text(size: 14pt, weight: "bold")[{facility_name}]
+#text(size: 9pt, fill: rgb(74, 85, 104))[{facility_address} | Tel: {facility_phone}]
+#line(length: 100%)
+
+*Patient:* {patient_name}   |   *Accession:* {accession}
+*MRN:* {mrn}   |   *DOB:* {dob} ({sex})
+*Exam:* {exam_name} ({modality})
+*Referring MD:* Dr. {referring_md}   |   *Status:* {report_status} (v{version}) - {signed_at}
+#line(length: 100%)
+
+== CLINICAL HISTORY
+{clinical_history}
+
+== COMPARISON
+{comparison}
+
+== TECHNIQUE
+{technique}
+
+== FINDINGS
+{findings}
+
+== IMPRESSION
+*{impression}*
+
+{standardized_assessment}
+#line(length: 100%)
+*Electronically Signed By:* Dr. {radiologist} (License/NPI: {radiologist_license}) on {signed_at}
+','2026-11-21 05:19:11','2026-11-21 05:19:11');
 INSERT INTO "user_auth_credentials" ("user_id","password_salt","password_hash","must_change_password","last_login_at","updated_at") VALUES (1,'e387e25e6d86aeacfdff66645eeff079','07f837aea9f3d6eed56b1186089e223bcfb225094f701594423217858cbcc737',0,'2026-11-21 05:31:59','2026-11-21 05:31:35');
 INSERT INTO "user_sessions" ("session_token","user_id","created_at","expires_at") VALUES ('2e16888941a338acf6993cf3379f5c8610752bd3e1347b12',1,'2026-11-21 05:31:59','2026-11-21 17:31:59');
+
 DROP VIEW IF EXISTS "vw_dicom_modality_worklist";
 CREATE VIEW vw_dicom_modality_worklist AS
 SELECT 
@@ -1095,7 +1186,6 @@ SELECT
         ELSE 'ROUTINE'
     END AS requested_procedure_priority_0040_1003,
     COALESCE(m.ae_title, 'ANY_SCP') AS scheduled_station_ae_title_0040_0001,
-    -- Fallback to ordered_at if scheduled_at is NULL (e.g. walk-in ER STAT)
     REPLACE(substr(COALESCE(o.scheduled_at, o.ordered_at), 1, 10), '-', '') AS sps_start_date_0040_0002,
     REPLACE(substr(COALESCE(o.scheduled_at, o.ordered_at), 12, 8), ':', '') AS sps_start_time_0040_0003,
     COALESCE(o.sps_id, 'SPS-' || o.order_id) AS sps_id_0040_0009,
@@ -1109,6 +1199,7 @@ LEFT JOIN staff_users ref ON o.referring_md_id = ref.user_id
 LEFT JOIN modalities_and_rooms m ON o.modality_id = m.modality_id
 LEFT JOIN scanner_protocols sp ON o.assigned_protocol_id = sp.protocol_id
 WHERE o.workflow_status IN ('SCHEDULED', 'ARRIVED_WAITING', 'IN_PREP_SCREENING', 'READY_FOR_SCAN', 'IN_PROGRESS');
+
 DROP VIEW IF EXISTS "vw_radiologist_worklist";
 CREATE VIEW vw_radiologist_worklist AS
 SELECT 
@@ -1139,6 +1230,7 @@ ORDER BY
         ELSE 4 
     END,
     o.qa_completed_at ASC;
+
 DROP VIEW IF EXISTS "vw_unacknowledged_critical_alerts";
 CREATE VIEW vw_unacknowledged_critical_alerts AS
 SELECT 
@@ -1159,6 +1251,7 @@ JOIN patients p ON o.patient_id = p.patient_id
 JOIN radiology_reports r ON cfe.report_id = r.report_id
 JOIN staff_users ref_md ON cfe.target_provider_id = ref_md.user_id
 WHERE cfe.escalation_status != 'ACKNOWLEDGED_CLOSED';
+
 DROP VIEW IF EXISTS "vw_waiting_room_queue";
 CREATE VIEW vw_waiting_room_queue AS
 SELECT 
@@ -1186,58 +1279,93 @@ ORDER BY
         ELSE 4 
     END,
     o.arrived_at ASC;
+
 DROP INDEX IF EXISTS "idx_dicom_instances_study";
 CREATE INDEX "idx_dicom_instances_study" ON "dicom_instances" (
 	"study_id",
 	"series_id",
 	"instance_number"
 );
+
 DROP INDEX IF EXISTS "idx_dispatch_status";
 CREATE INDEX "idx_dispatch_status" ON "correspondence_dispatch_queue" (
 	"delivery_status",
 	"queued_at"
 );
+
+DROP INDEX IF EXISTS "idx_eq_qa_modality";
+CREATE INDEX "idx_eq_qa_modality" ON "equipment_qa_logs" (
+	"modality_id",
+	"performed_at" DESC
+);
+
 DROP INDEX IF EXISTS "idx_escalations_status";
 CREATE INDEX "idx_escalations_status" ON "critical_findings_escalations" (
 	"escalation_status",
 	"sla_deadline_at"
 );
+
+DROP INDEX IF EXISTS "idx_hl7_staging_status";
+CREATE INDEX "idx_hl7_staging_status" ON "hl7_inbound_staging" (
+	"processing_status",
+	"received_at" DESC
+);
+
 DROP INDEX IF EXISTS "idx_orders_patient";
 CREATE INDEX "idx_orders_patient" ON "imaging_orders" (
 	"patient_id"
 );
+
 DROP INDEX IF EXISTS "idx_orders_radiologist";
 CREATE INDEX "idx_orders_radiologist" ON "imaging_orders" (
 	"assigned_radiologist_id",
 	"workflow_status"
 );
+
 DROP INDEX IF EXISTS "idx_orders_status_priority";
 CREATE INDEX "idx_orders_status_priority" ON "imaging_orders" (
 	"workflow_status",
 	"priority",
 	"arrived_at"
 );
+
+DROP INDEX IF EXISTS "idx_patients_merged";
+CREATE INDEX "idx_patients_merged" ON "patients" (
+	"is_merged",
+	"last_name"
+);
+
 DROP INDEX IF EXISTS "idx_report_typst_order";
 CREATE INDEX "idx_report_typst_order" ON "report_typst_documents" (
 	"order_id"
 );
+
 DROP INDEX IF EXISTS "idx_reports_order";
 CREATE INDEX "idx_reports_order" ON "radiology_reports" (
 	"order_id",
 	"report_status"
 );
+
 DROP INDEX IF EXISTS "idx_rsna_mod_anat_path";
 CREATE INDEX "idx_rsna_mod_anat_path" ON "rsna_reporting_templates" (
 	"modality",
 	"anatomy",
 	"pathology"
 );
+
 DROP INDEX IF EXISTS "idx_slots_modality_time";
 CREATE INDEX "idx_slots_modality_time" ON "appointment_slots" (
 	"modality_id",
 	"slot_start_time",
 	"slot_end_time"
 );
+
+DROP INDEX IF EXISTS "idx_typst_tpl_mod";
+CREATE INDEX "idx_typst_tpl_mod" ON "typst_report_templates" (
+	"modality_type",
+	"is_default"
+);
+
 DROP TRIGGER IF EXISTS "trg_audit_order_workflow_changes";
 CREATE TRIGGER trg_audit_order_workflow_changes
 AFTER UPDATE OF workflow_status ON imaging_orders
@@ -1247,6 +1375,7 @@ BEGIN
     INSERT INTO workflow_state_history (order_id, previous_status, new_status, transition_timestamp)
     VALUES (NEW.order_id, OLD.workflow_status, NEW.workflow_status, datetime('now'));
 END;
+
 DROP TRIGGER IF EXISTS "trg_enforce_pre_scan_safety_clearance";
 CREATE TRIGGER trg_enforce_pre_scan_safety_clearance
 BEFORE UPDATE OF workflow_status ON imaging_orders
@@ -1260,6 +1389,7 @@ WHEN NEW.workflow_status = 'IN_PROGRESS' AND NOT EXISTS (
 BEGIN
     SELECT RAISE(ABORT, 'SAFETY GATE VIOLATION: Cannot start scan (IN_PROGRESS) without a CLEARED exam_safety_screenings record and verified two-patient identifiers.');
 END;
+
 DROP TRIGGER IF EXISTS "trg_fts_reports_sync_insert";
 CREATE TRIGGER trg_fts_reports_sync_insert
 AFTER INSERT ON radiology_reports
@@ -1268,6 +1398,29 @@ BEGIN
     SELECT NEW.report_id, o.accession_number, NEW.findings_section, NEW.impression_section
     FROM imaging_orders o WHERE o.order_id = NEW.order_id;
 END;
+
+DROP TRIGGER IF EXISTS "trg_fts_reports_sync_update";
+CREATE TRIGGER trg_fts_reports_sync_update
+AFTER UPDATE OF findings_section, impression_section ON radiology_reports
+BEGIN
+    INSERT INTO fts_radiology_reports(fts_radiology_reports, rowid, accession_number, findings_section, impression_section)
+    SELECT 'delete', OLD.report_id, o.accession_number, OLD.findings_section, OLD.impression_section
+    FROM imaging_orders o WHERE o.order_id = OLD.order_id;
+
+    INSERT INTO fts_radiology_reports(rowid, accession_number, findings_section, impression_section)
+    SELECT NEW.report_id, o.accession_number, NEW.findings_section, NEW.impression_section
+    FROM imaging_orders o WHERE o.order_id = NEW.order_id;
+END;
+
+DROP TRIGGER IF EXISTS "trg_fts_reports_sync_delete";
+CREATE TRIGGER trg_fts_reports_sync_delete
+AFTER DELETE ON radiology_reports
+BEGIN
+    INSERT INTO fts_radiology_reports(fts_radiology_reports, rowid, accession_number, findings_section, impression_section)
+    SELECT 'delete', OLD.report_id, o.accession_number, OLD.findings_section, OLD.impression_section
+    FROM imaging_orders o WHERE o.order_id = OLD.order_id;
+END;
+
 DROP TRIGGER IF EXISTS "trg_immutable_signed_reports";
 CREATE TRIGGER trg_immutable_signed_reports
 BEFORE UPDATE ON radiology_reports
@@ -1279,19 +1432,18 @@ WHEN OLD.report_status = 'FINAL' AND (
 BEGIN
     SELECT RAISE(ABORT, 'COMPLIANCE LOCK: Signed FINAL reports are legally immutable. Create a new row with report_status = ADDENDUM and parent_report_id pointing to this report.');
 END;
+
 DROP TRIGGER IF EXISTS "trg_on_report_finalized";
 CREATE TRIGGER trg_on_report_finalized
 AFTER insert ON radiology_reports
 FOR EACH ROW
 WHEN NEW.report_status IN ('PRELIMINARY', 'FINAL')
 BEGIN
-    -- Update parent order status
     UPDATE imaging_orders
     SET workflow_status = CASE WHEN NEW.report_status = 'FINAL' THEN 'FINAL_REPORTED' ELSE 'PRELIMINARY_REPORTED' END,
         final_reported_at = CASE WHEN NEW.report_status = 'FINAL' THEN datetime('now') ELSE final_reported_at END
     WHERE order_id = NEW.order_id;
 
-    -- Queue Outbound HL7 / Fax Report Dispatch to Referring MD
     INSERT INTO correspondence_dispatch_queue (
         order_id, report_id, patient_id, recipient_user_id, recipient_type, channel, destination_endpoint, message_type, payload_content
     )
@@ -1305,7 +1457,6 @@ BEGIN
     JOIN staff_users u ON o.referring_md_id = u.user_id
     WHERE o.order_id = NEW.order_id;
 
-    -- If Critical/Unexpected Finding is flagged, automatically open a Closed-Loop Escalation Ticket
     INSERT INTO critical_findings_escalations (
         report_id, order_id, alert_tier, sla_deadline_at, initiated_by_rad_id, target_provider_id
     )
@@ -1326,6 +1477,7 @@ BEGIN
     FROM imaging_orders o
     WHERE o.order_id = NEW.order_id AND NEW.is_critical_or_unexpected = 1;
 END;
+
 DROP TRIGGER IF EXISTS "trg_on_report_status_updated";
 CREATE TRIGGER trg_on_report_status_updated
 AFTER UPDATE OF report_status ON radiology_reports
@@ -1370,6 +1522,7 @@ BEGIN
     FROM imaging_orders o
     WHERE o.order_id = NEW.order_id AND NEW.is_critical_or_unexpected = 1;
 END;
+
 DROP TRIGGER IF EXISTS "trg_post_remittance_to_claim_header";
 CREATE TRIGGER trg_post_remittance_to_claim_header
 AFTER INSERT ON billing_remittance_transactions
@@ -1388,7 +1541,6 @@ BEGIN
             ELSE 0.00 END
     WHERE claim_id = NEW.claim_id;
 
-    -- Auto-close claim if remaining balance hits 0.00
     UPDATE billing_claim_headers
     SET claim_status = 'PAID_CLOSED_ZERO_BAL',
         closed_at = datetime('now')
@@ -1396,6 +1548,7 @@ BEGIN
       AND remaining_total_balance = 0.00
       AND total_gross_charges > 0.00;
 END;
+
 DROP TRIGGER IF EXISTS "trg_prevent_closed_gl_period_edits";
 CREATE TRIGGER trg_prevent_closed_gl_period_edits
 BEFORE UPDATE ON billing_claim_headers
@@ -1404,6 +1557,7 @@ WHEN OLD.is_locked_gl_closed = 1
 BEGIN
     SELECT RAISE(ABORT, 'ACCOUNTING LOCK: Cannot modify a claim belonging to a closed General Ledger (GL) financial period.');
 END;
+
 DROP TRIGGER IF EXISTS "trg_prevent_modality_double_booking";
 CREATE TRIGGER trg_prevent_modality_double_booking
 BEFORE INSERT ON appointment_slots
@@ -1418,6 +1572,7 @@ WHEN NEW.slot_status IN ('BOOKED', 'BLOCKED_MAINTENANCE') AND EXISTS (
 BEGIN
     SELECT RAISE(ABORT, 'SCHEDULING CONFLICT: The requested modality room is already booked or blocked during this time window.');
 END;
+
 DROP TRIGGER IF EXISTS "trg_prevent_unacknowledged_critical_closure";
 CREATE TRIGGER trg_prevent_unacknowledged_critical_closure
 BEFORE UPDATE OF workflow_status ON imaging_orders
@@ -1430,6 +1585,7 @@ WHEN NEW.workflow_status = 'CLOSED' AND EXISTS (
 BEGIN
     SELECT RAISE(ABORT, 'CRITICAL SAFETY LOCK: Cannot close order while an unacknowledged critical finding lacks documented physician verbatim read-back.');
 END;
+
 DROP TRIGGER IF EXISTS "trg_staff_shift_guard_ins";
 CREATE TRIGGER trg_staff_shift_guard_ins
 BEFORE INSERT ON staff_shift_schedules
@@ -1446,6 +1602,7 @@ BEGIN
           AND NEW.shift_end > shift_start
     );
 END;
+
 DROP TRIGGER IF EXISTS "trg_staff_shift_guard_upd";
 CREATE TRIGGER trg_staff_shift_guard_upd
 BEFORE UPDATE ON staff_shift_schedules
@@ -1463,6 +1620,7 @@ BEGIN
           AND NEW.shift_end > shift_start
     );
 END;
+
 DROP TRIGGER IF EXISTS "trg_sync_claim_header_on_line_insert";
 CREATE TRIGGER trg_sync_claim_header_on_line_insert
 AFTER INSERT ON billing_claim_lines
@@ -1477,4 +1635,6 @@ BEGIN
         )
     WHERE claim_id = NEW.claim_id;
 END;
+
 COMMIT;
+PRAGMA foreign_keys = ON;

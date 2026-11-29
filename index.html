@@ -73,10 +73,38 @@ function openChangeMyPasswordModal() {
     document.body.appendChild(ov);
 }
 
-async function submitMyPasswordModal() {
-    const cur = document.getElementById('mpw-cur')?.value || '';
-    const nw  = document.getElementById('mpw-new')?.value || '';
-    const cnf = document.getElementById('mpw-cnf')?.value || '';
+function openChangeMyPasswordModal() {
+    document.getElementById('ris-pw-modal')?.remove();
+    const ov = document.createElement('div');
+    ov.id = 'ris-pw-modal';
+    ov.style.cssText = 'position:fixed; inset:0; z-index:9999; background:rgba(44,62,80,0.75); display:flex; align-items:center; justify-content:center; font-family:sans-serif;';
+    ov.innerHTML = `
+    <div style="background:#fff; width:380px; max-width:92vw; padding:20px; border-radius:6px; box-shadow:0 10px 30px rgba(0,0,0,0.4);">
+        <h3 style="margin:0 0 12px 0; color:#2c3e50;">My Password &amp; Signature PIN</h3>
+        <div id="mpw-msg" style="display:none; margin-bottom:10px; padding:8px; border-radius:4px; font-size:12px; font-weight:bold;"></div>
+
+        <label style="font-size:12px; font-weight:bold;">Current Password *</label>
+        <input type="password" id="mpw-cur" style="margin-bottom:8px;">
+        <label style="font-size:12px; font-weight:bold;">New Password (min 6 chars) *</label>
+        <input type="password" id="mpw-new" style="margin-bottom:8px;">
+        <label style="font-size:12px; font-weight:bold;">Confirm New Password *</label>
+        <input type="password" id="mpw-cnf" style="margin-bottom:10px;" onkeydown="if(event.key==='Enter')submitMyPasswordModal()">
+        <button class="btn" style="width:100%; background:#27ae60; margin:0 0 14px 0;" onclick="submitMyPasswordModal()">Update Login Password</button>
+
+        <div style="border-top:1px solid #ddd; padding-top:12px;">
+            <label style="font-size:12px; font-weight:bold;">Digital Signature PIN (4-16 chars, for signing FINAL reports)</label>
+            <input type="password" id="mpw-sig-pin" placeholder="Enter new signature PIN" style="margin:6px 0 8px 0;" onkeydown="if(event.key==='Enter')submitMySignaturePin()">
+            <div style="display:flex; gap:8px;">
+                <button class="btn" style="flex:1; background:#8e44ad; margin:0;" onclick="submitMySignaturePin()">Save Signature PIN</button>
+                <button class="btn" style="flex:1; background:#7f8c8d; margin:0;" onclick="document.getElementById('ris-pw-modal')?.remove()">Close</button>
+            </div>
+        </div>
+    </div>`;
+    document.body.appendChild(ov);
+}
+
+async function submitMySignaturePin() {
+    const pin = (document.getElementById('mpw-sig-pin')?.value || '').trim();
     const msg = document.getElementById('mpw-msg');
     const show = (t, err) => {
         if (!msg) return;
@@ -85,18 +113,188 @@ async function submitMyPasswordModal() {
         msg.style.color = err ? '#922b21' : '#1e8449';
         msg.innerText = t;
     };
-    if (nw.length < 6) return show('New password must be at least 6 characters.', true);
-    if (nw !== cnf) return show('Passwords do not match.', true);
-
-    const res = await fetch('/api/change_my_password', {
+    if (pin.length < 4 || pin.length > 16) return show('Signature PIN must be 4-16 characters.', true);
+    const res = await fetch('/api/set_signature_pin', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ current_password: cur, new_password: nw }).toString()
+        body: new URLSearchParams({ pin }).toString()
     });
     const data = await res.json();
     if (data.error) return show(data.error, true);
-    show('Password updated successfully.', false);
-    setTimeout(() => document.getElementById('ris-pw-modal')?.remove(), 900);
+    document.getElementById('mpw-sig-pin').value = '';
+    show('Digital Signature PIN saved.', false);
+}
+
+function applyRoleScopedNav() {
+    const role = window.g_currentUser?.role || 'SYSTEM_ADMIN';
+    const sb = document.querySelector('.sidebar');
+    if (!sb) return;
+
+    const links = [
+        { lbl: 'Patients',            fn: 'loadPatients()',           roles: ['SYSTEM_ADMIN','RECEPTIONIST','SCHEDULER','BILLING_SPECIALIST','TECHNOLOGIST','NURSE'] },
+        { lbl: 'Imaging Orders',      fn: 'loadOrders()',             roles: ['SYSTEM_ADMIN','RECEPTIONIST','SCHEDULER','BILLING_SPECIALIST','TECHNOLOGIST','NURSE'] },
+        { lbl: 'Appointment Slots',   fn: 'loadAppointments()',       roles: ['SYSTEM_ADMIN','RECEPTIONIST','SCHEDULER','TECHNOLOGIST','NURSE'] },
+        { lbl: 'Tech Console',        fn: 'loadTechConsole()',        roles: ['SYSTEM_ADMIN','TECHNOLOGIST','NURSE','RECEPTIONIST','PACS_ADMIN'] },
+        { lbl: 'Staff Schedule',      href: 'staff_schedule.html',    roles: ['SYSTEM_ADMIN','SCHEDULER','TECHNOLOGIST','NURSE','RADIOLOGIST'] },
+        { lbl: 'Physician Queue',     fn: 'loadPhysicianQueue()',     roles: ['SYSTEM_ADMIN','RADIOLOGIST','RESIDENT_FELLOW','PACS_ADMIN'] },
+        { lbl: 'Mammo Audit (MQSA)',  fn: 'loadMammoAuditDashboard()',roles: ['SYSTEM_ADMIN','RADIOLOGIST','SAFETY_OFFICER'] },
+        { lbl: 'Analytics &amp; QA',  fn: 'loadAnalyticsDashboard()', roles: ['SYSTEM_ADMIN','RADIOLOGIST','SAFETY_OFFICER','PACS_ADMIN'] },
+        { lbl: 'Referring Portal',    fn: 'loadReferringMdPortal()',  roles: ['SYSTEM_ADMIN','REFERRING_MD'] },
+        { lbl: 'Patient Portal',      fn: 'loadPatientPortalView()',  roles: ['SYSTEM_ADMIN','RECEPTIONIST'] },
+        { lbl: 'Billing &amp; RCM',   fn: 'loadBillingModule()',      roles: ['SYSTEM_ADMIN','BILLING_SPECIALIST','RECEPTIONIST'] },
+        { lbl: 'Comm Queue',          fn: 'loadCommQueue()',          roles: ['SYSTEM_ADMIN','RECEPTIONIST','SCHEDULER','PACS_ADMIN'] },
+        { lbl: 'Administration',      fn: 'loadAdmin()',              roles: ['SYSTEM_ADMIN','PACS_ADMIN'] }
+    ];
+
+    const navHtml = links
+        .filter(l => l.roles.includes(role))
+        .map(l => l.href ? `<a href="${l.href}">${l.lbl}</a>` : `<a onclick="${l.fn}">${l.lbl}</a>`)
+        .join('');
+
+    sb.innerHTML = navHtml + `
+        <div style="padding:12px 14px; border-top:1px solid #34495e; margin-top:8px;">
+            <div id="nav-user-badge" style="color:#ecf0f1; font-size:12px; font-weight:bold; margin-bottom:8px;">
+                ${window.g_currentUser?.name || window.g_currentUser?.user || ''} [${role}]
+            </div>
+            <button class="btn" style="background:#34495e; margin:0 4px 0 0; padding:5px 8px; font-size:11px;" onclick="openChangeMyPasswordModal()">My Password</button>
+            <button class="btn" style="background:#c0392b; margin:0; padding:5px 8px; font-size:11px;" onclick="logoutUser()">Logout</button>
+        </div>`;
+
+    if (role === 'REFERRING_MD') loadReferringMdPortal();
+    else if (role === 'RADIOLOGIST' || role === 'RESIDENT_FELLOW') loadPhysicianQueue();
+    else if (role === 'TECHNOLOGIST' || role === 'NURSE') loadTechConsole();
+    else if (role === 'BILLING_SPECIALIST') loadBillingModule();
+}
+
+async function loadReferringMdPortal() {
+    const me = window.g_currentUser || {};
+    const filterSql = (me.role === 'REFERRING_MD' && me.user_id)
+        ? `WHERE o.referring_md_id = ${me.user_id}`
+        : `WHERE o.workflow_status NOT IN ('CANCELLED','NO_SHOW')`;
+
+    const rows = await execSQL(`
+        SELECT o.order_id, o.accession_number, o.workflow_status, o.ordered_at, o.scheduled_at,
+               p.mrn, p.last_name || ', ' || p.first_name AS patient_name, p.dob,
+               ec.modality_type, ec.exam_name,
+               r.report_id, r.report_status, r.impression_section, r.final_signed_at
+        FROM imaging_orders o
+        JOIN patients p ON o.patient_id = p.patient_id
+        JOIN exam_catalog ec ON o.exam_code = ec.exam_code
+        LEFT JOIN radiology_reports r ON r.report_id = (
+            SELECT MAX(r2.report_id) FROM radiology_reports r2
+            WHERE r2.order_id = o.order_id AND r2.report_status IN ('PRELIMINARY','FINAL','ADDENDUM','CORRECTED')
+        )
+        ${filterSql}
+        ORDER BY o.ordered_at DESC LIMIT 150
+    `);
+
+    const cell = 'padding:7px 6px; font-size:12px; border-bottom:1px solid #ecf0f1;';
+    const th = `${cell} background:#2c3e50; color:#fff; text-align:left;`;
+    const body = (Array.isArray(rows) && rows.length) ? rows.map(r => `
+        <tr>
+            <td style="${cell}"><b>${escAttr(r.accession_number)}</b><div style="font-size:10px;color:#7f8c8d;">${escAttr(r.ordered_at)}</div></td>
+            <td style="${cell}"><b>${escAttr(r.patient_name)}</b><div style="font-size:10px;color:#555;">${escAttr(r.mrn)} | DOB: ${r.dob}</div></td>
+            <td style="${cell}">[${r.modality_type}] ${escAttr(r.exam_name)}</td>
+            <td style="${cell}"><b>${r.workflow_status}</b>${r.report_status ? ` (${r.report_status})` : ''}</td>
+            <td style="${cell}">${escAttr((r.impression_section || 'Pending report...').slice(0, 140))}</td>
+            <td style="${cell} white-space:nowrap;">
+                ${r.report_id ? `<button class="btn" style="background:#8e44ad; padding:3px 7px; font-size:11px; margin:0 3px 0 0;" onclick="previewCommPaperReport(${r.report_id})">View Report</button>` : ''}
+                <button class="btn" style="background:#2980b9; padding:3px 7px; font-size:11px; margin:0;" onclick="openPortalDicomModal('${escAttr(r.accession_number)}')">View Images</button>
+            </td>
+        </tr>`).join('')
+        : '<tr><td colspan="6" style="padding:14px;">No referred studies found.</td></tr>';
+
+    document.getElementById('main-content').innerHTML = `
+    <div class="header-flex">
+        <h2>Referring Physician Results Portal</h2>
+        <button class="btn" style="background:#3498db; margin:0;" onclick="loadReferringMdPortal()">Refresh</button>
+    </div>
+    <table style="width:100%; border-collapse:collapse; background:#fff; margin-top:12px;">
+        <thead><tr>
+            <th style="${th}">Accession</th><th style="${th}">Patient</th><th style="${th}">Exam</th>
+            <th style="${th}">Status</th><th style="${th}">Impression Summary</th><th style="${th}">Actions</th>
+        </tr></thead>
+        <tbody>${body}</tbody>
+    </table>`;
+}
+
+function openPortalDicomModal(accession) {
+    document.getElementById('portal-dcm-ov')?.remove();
+    const ov = document.createElement('div');
+    ov.id = 'portal-dcm-ov';
+    ov.style.cssText = 'position:fixed; inset:24px; z-index:9999; background:#111; border:2px solid #2c3e50; border-radius:6px; display:flex; flex-direction:column; overflow:hidden;';
+    ov.innerHTML = `
+        <div style="background:#2c3e50; color:#fff; padding:8px 12px; display:flex; justify-content:space-between; align-items:center; font-size:13px;">
+            <b>Study Images: ${escAttr(accession)}</b>
+            <button class="btn btn-danger" style="margin:0; padding:3px 10px; font-size:12px;" onclick="document.getElementById('portal-dcm-ov')?.remove()">Close</button>
+        </div>
+        <div id="portal-dcm-stage" style="flex:1; min-height:0;"></div>`;
+    document.body.appendChild(ov);
+    if (window.DicomViewer) DicomViewer.mount('portal-dcm-stage', accession);
+}
+
+function loadPatientPortalView() {
+    document.getElementById('main-content').innerHTML = `
+    <div class="header-flex"><h2>Patient Portal (Appointments, Prep &amp; Released Reports)</h2></div>
+    <div style="background:#fff; padding:14px; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,0.1); margin:12px 0; display:flex; gap:10px; align-items:flex-end; flex-wrap:wrap; max-width:680px;">
+        <div style="flex:1; min-width:160px;"><label style="font-size:12px;font-weight:bold;">Patient MRN *</label><input type="text" id="pp-mrn" placeholder="MRN-..."></div>
+        <div style="flex:1; min-width:160px;"><label style="font-size:12px;font-weight:bold;">Date of Birth *</label><input type="date" id="pp-dob"></div>
+        <button class="btn" style="background:#2980b9; margin:0;" onclick="lookupPatientPortalRecords()">View Portal</button>
+    </div>
+    <div id="pp-results"></div>`;
+}
+
+async function lookupPatientPortalRecords() {
+    const mrn = (document.getElementById('pp-mrn')?.value || '').trim();
+    const dob = (document.getElementById('pp-dob')?.value || '').trim();
+    const wrap = document.getElementById('pp-results');
+    if (!mrn || !dob) { wrap.innerHTML = '<p style="color:#c0392b;font-weight:bold;">Enter both MRN and Date of Birth.</p>'; return; }
+
+    const pRes = await execSQL(`SELECT * FROM patients WHERE mrn = ${sqlStr(mrn)} AND dob = ${sqlStr(dob)} AND is_active = 1 LIMIT 1`);
+    if (!Array.isArray(pRes) || !pRes.length) { wrap.innerHTML = '<p style="color:#c0392b;font-weight:bold;">No matching active patient found.</p>'; return; }
+    const p = pRes[0];
+    if (!p.patient_portal_enabled) { wrap.innerHTML = '<p style="color:#e67e22;font-weight:bold;">Patient portal access is disabled on this chart.</p>'; return; }
+
+    const [appts, reports] = await Promise.all([
+        execSQL(`
+            SELECT o.accession_number, o.scheduled_at, o.workflow_status, ec.exam_name,
+                   COALESCE(ec.patient_prep_instructions, 'No special preparation required.') AS prep,
+                   COALESCE(m.room_name, 'Main Dept') AS room_name
+            FROM imaging_orders o
+            JOIN exam_catalog ec ON o.exam_code = ec.exam_code
+            LEFT JOIN modalities_and_rooms m ON o.modality_id = m.modality_id
+            WHERE o.patient_id = ${p.patient_id} AND o.workflow_status IN ('ORDERED','SCHEDULED','ARRIVED_WAITING')
+            ORDER BY o.scheduled_at ASC
+        `),
+        execSQL(`
+            SELECT r.report_id, r.final_signed_at, r.impression_section, o.accession_number, ec.exam_name
+            FROM radiology_reports r
+            JOIN imaging_orders o ON r.order_id = o.order_id
+            JOIN exam_catalog ec ON o.exam_code = ec.exam_code
+            WHERE o.patient_id = ${p.patient_id} AND r.report_status IN ('FINAL','ADDENDUM','CORRECTED')
+            ORDER BY r.final_signed_at DESC
+        `)
+    ]);
+
+    const apptHtml = (Array.isArray(appts) && appts.length)
+        ? appts.map(a => `<div style="padding:10px; border-bottom:1px solid #eee;"><b>${escAttr(a.exam_name)}</b> (${escAttr(a.scheduled_at || 'Unscheduled')}) &mdash; ${escAttr(a.room_name)}<div style="font-size:12px; color:#1b4f72; margin-top:4px;"><b>Prep Instructions:</b> ${escAttr(a.prep)}</div></div>`).join('')
+        : '<div style="padding:10px; color:#7f8c8d;">No upcoming appointments.</div>';
+
+    const repHtml = (Array.isArray(reports) && reports.length)
+        ? reports.map(r => `<div style="padding:10px; border-bottom:1px solid #eee; display:flex; justify-content:space-between; align-items:center; gap:10px;">
+            <div><b>${escAttr(r.exam_name)}</b> (${escAttr(r.final_signed_at)})<div style="font-size:12px; color:#555;">${escAttr((r.impression_section || '').slice(0, 180))}</div></div>
+            <button class="btn" style="background:#8e44ad; margin:0; padding:4px 10px; font-size:11px;" onclick="previewCommPaperReport(${r.report_id})">Download / Preview PDF</button>
+          </div>`).join('')
+        : '<div style="padding:10px; color:#7f8c8d;">No finalized reports released yet.</div>';
+
+    wrap.innerHTML = `
+    <div style="background:#fff; padding:14px; border-radius:4px; box-shadow:0 1px 3px rgba(0,0,0,0.1); margin-bottom:12px;">
+        <h3 style="margin:0 0 8px 0; color:#2c3e50;">Welcome, ${escAttr(p.first_name)} ${escAttr(p.last_name)} (${escAttr(p.mrn)})</h3>
+        <h4 style="margin:10px 0 4px 0; border-bottom:2px solid #3498db; padding-bottom:4px;">Upcoming Appointments &amp; Prep Instructions</h4>
+        ${apptHtml}
+        <h4 style="margin:16px 0 4px 0; border-bottom:2px solid #27ae60; padding-bottom:4px;">Released Radiology Reports</h4>
+        ${repHtml}
+    </div>`;
 }
 async function checkAuthSession() {
     const res = await fetch('/api/me');
@@ -213,9 +411,8 @@ async function logoutUser() {
 
 document.addEventListener('DOMContentLoaded', async () => {
     await checkAuthSession();
-    const badge = document.getElementById('nav-user-badge');
-    if (badge && window.g_currentUser?.authenticated) {
-        badge.innerText = `${window.g_currentUser.name || window.g_currentUser.user} [${window.g_currentUser.role || ''}]`;
+    if (window.g_currentUser?.authenticated) {
+        applyRoleScopedNav();
     }
 });
 </script>
@@ -223,6 +420,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     <script src="calendar_engine.js" defer></script>
     <script src="patients.js" defer></script>
     <script src="physician.js"></script>
+<script src="structuredreport.js"></script>
     <script src="dicomviewer.js"></script>
     <script src="tech_console.js"></script>
     <script src="billing.js"></script>
