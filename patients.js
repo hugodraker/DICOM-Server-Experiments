@@ -9,6 +9,71 @@ let g_orderSortAsc = false;
 let g_patientSortCol = 'patient_id';
 let g_patientSortAsc = false;
 
+async function checkVipBreakGlass(patientId, orderId = null) {
+    if (!patientId) return true;
+    const pRes = await execSQL(`SELECT is_VIP_restricted, mrn, last_name, first_name FROM patients WHERE patient_id = ${patientId} LIMIT 1`);
+    if (!Array.isArray(pRes) || !pRes.length || !pRes[0].is_VIP_restricted) return true;
+
+    const uid = window.g_currentUser?.user_id || 1;
+    const bg = await execSQL(`
+        SELECT 1 FROM hipaa_phi_access_logs
+        WHERE user_id = ${uid} AND patient_id = ${patientId}
+          AND access_action = 'BREAK_GLASS_VIP_OVERRIDE'
+          AND accessed_at >= datetime('now', '-4 hours')
+        LIMIT 1
+    `);
+    if (Array.isArray(bg) && bg.length) return true;
+
+    const p = pRes[0];
+    return await new Promise((resolve) => {
+        document.getElementById('vip-bg-modal')?.remove();
+        const ov = document.createElement('div');
+        ov.id = 'vip-bg-modal';
+        ov.style.cssText = 'position:fixed; inset:0; z-index:10001; background:rgba(146,43,33,0.82); display:flex; align-items:center; justify-content:center; font-family:sans-serif;';
+        ov.innerHTML = `
+        <div style="background:#fff; width:440px; max-width:92vw; padding:20px; border-radius:6px; border-top:6px solid #c0392b; box-shadow:0 10px 30px rgba(0,0,0,0.45);">
+            <h3 style="margin:0 0 8px 0; color:#c0392b;">VIP / RESTRICTED CHART (BREAK-GLASS REQUIRED)</h3>
+            <p style="font-size:12px; color:#333; margin:0 0 10px 0;">
+                Chart for <b>${escAttr(p.mrn)}</b> is flagged <b>VIP Restricted</b> under HIPAA / PHIPA policy.
+                Unauthorized access is audited and reported to the Privacy Officer.
+            </p>
+            <label style="font-size:12px; font-weight:bold;">Documented Clinical Justification (min 8 chars) *</label>
+            <textarea id="vip-bg-reason" rows="3" style="margin:6px 0 8px 0;" placeholder="e.g. Treating clinician reviewing urgent CT chest results"></textarea>
+            <div id="vip-bg-err" style="color:#c0392b; font-size:12px; font-weight:bold; margin-bottom:8px;"></div>
+            <div style="display:flex; gap:8px; justify-content:flex-end;">
+                <button class="btn" style="background:#7f8c8d; margin:0;" id="vip-bg-cancel">Cancel</button>
+                <button class="btn btn-danger" style="margin:0;" id="vip-bg-confirm">Log Break-Glass &amp; Proceed</button>
+            </div>
+        </div>`;
+        document.body.appendChild(ov);
+
+        document.getElementById('vip-bg-cancel').onclick = () => { ov.remove(); resolve(false); };
+        document.getElementById('vip-bg-confirm').onclick = async () => {
+            const reason = (document.getElementById('vip-bg-reason')?.value || '').trim();
+            if (reason.length < 8) {
+                document.getElementById('vip-bg-err').innerText = 'Enter a clinical justification (at least 8 characters).';
+                return;
+            }
+            const res = await fetch('/api/break_glass', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body: new URLSearchParams({
+                    patient_id: String(patientId),
+                    order_id: orderId ? String(orderId) : '',
+                    reason
+                }).toString()
+            });
+            const data = await res.json();
+            if (data.error) {
+                document.getElementById('vip-bg-err').innerText = data.error;
+                return;
+            }
+            ov.remove();
+            resolve(true);
+        };
+    });
+}
+
 function clearRebookFilter() {
     document.getElementById('rb-flt-status').value = 'ALL';
     document.getElementById('rb-flt-search').value = '';
@@ -381,11 +446,14 @@ function newPatient() {
 }
 
 async function editPatientUI(patientId) {
+    if (!(await checkVipBreakGlass(patientId))) return;
     const patData = await execSQL(`SELECT * FROM patients WHERE patient_id = ${patientId}`);
     if (!patData || patData.error || patData.length === 0) return;
+    if (typeof logPhiAccess === 'function') {
+        await logPhiAccess(patientId, null, 'VIEW_DEMOGRAPHICS', 'Opened patient demographics editor');
+    }
     renderPatientForm(patData[0]);
 }
-
 /* --- REPLACE renderPatientForm PORTION FOR PRIMARY CARE MD --- */
 async function renderPatientForm(p) {
     const isEdit = !!p;
